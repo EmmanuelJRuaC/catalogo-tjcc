@@ -12,7 +12,7 @@ const CONFIG = {
 const SESSION_MS = 10 * 60 * 1000;
 
 const $ = (s, r = document) => r.querySelector(s);
-const state = { products: [], q: '', cat: 'Todas', estado: 'todas', orden: 'recientes', exp: 0, tick: null, editing: null, items: [], loaded: false, qrPiece: null, role: '' };
+const state = { products: [], q: '', cat: 'Todas', estado: 'todas', orden: 'recientes', exp: 0, tick: null, editing: null, items: [], loaded: false, qrPiece: null, role: '', factor: 1 };
 
 const money = (n) => new Intl.NumberFormat(CONFIG.locale, { style: 'currency', currency: CONFIG.moneda, maximumFractionDigits: 0 }).format(n || 0);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -44,9 +44,10 @@ function toast(msg, bad) {
 }
 
 /* ====== Sesión (10 min, sobrevive a recargas gracias a la cookie) ====== */
-function startSession(exp, role) {
+function startSession(exp, role, factor = 1) {
   state.exp = exp;
   state.role = role;
+  state.factor = factor;
   $('#role').textContent = role === 'principal' ? 'Principal' : 'Registrador';
   $('#login').hidden = true;
   $('#app').hidden = false;
@@ -81,8 +82,8 @@ async function boot() {
   document.querySelectorAll('[data-brand]').forEach((n) => (n.textContent = CONFIG.marca));
   document.title = `${CONFIG.marca} · Catálogo`;
   try {
-    const { exp, role } = await api('session');
-    startSession(exp, role);
+    const { exp, role, factor } = await api('session');
+    startSession(exp, role, factor);
   } catch { /* sin sesión: se queda el login */ }
 }
 
@@ -91,9 +92,9 @@ $('#loginForm').addEventListener('submit', async (e) => {
   const btn = $('#loginBtn'), err = $('#loginErr');
   btn.disabled = true; btn.textContent = 'Verificando…'; err.hidden = true;
   try {
-    const { exp, role } = await api('login', { method: 'POST', body: { password: $('#pw').value } });
+    const { exp, role, factor } = await api('login', { method: 'POST', body: { password: $('#pw').value } });
     $('#pw').value = '';
-    startSession(exp, role);
+    startSession(exp, role, factor);
   } catch (ex) {
     err.textContent = ex.message; err.hidden = false;
     const card = $('#loginForm'); card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
@@ -261,11 +262,21 @@ function openForm(p = null) {
   f.reset();
   $('#formTitle').textContent = p ? 'Editar pieza' : 'Nueva pieza';
   ['nombre', 'categoria', 'codigo', 'precio', 'peso', 'material', 'piedra', 'medidas', 'tenedor', 'descripcion'].forEach((n) => { f.elements[n].value = p?.[n] ?? ''; });
+  if (p && p.precioBase != null) f.elements.precio.value = p.precioBase; // el principal edita el valor base, no el multiplicado
+  $('#precioLabel').textContent = state.factor !== 1 ? 'Precio base' : 'Precio';
+  updatePriceHint();
   $('#formErr').hidden = true;
   renderThumbs();
   $('#formDlg').showModal();
 }
 $('#newBtn').addEventListener('click', () => openForm());
+
+function updatePriceHint() {
+  const hint = $('#precioHint'), v = parseFloat($('#form').elements.precio.value);
+  hint.hidden = state.factor === 1;
+  if (!hint.hidden) hint.textContent = v >= 0 ? `Tú lo verás como ${money(v * state.factor)}` : `Tú verás este precio multiplicado por ${state.factor}`;
+}
+$('#form').elements.precio.addEventListener('input', updatePriceHint);
 
 function renderThumbs() {
   $('#thumbs').innerHTML = state.items.map((it, i) => `

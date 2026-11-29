@@ -157,7 +157,8 @@ dialog::backdrop { background: rgba(8,5,12,.76); backdrop-filter: blur(5px); -we
 .x:hover { color: var(--gold); border-color: var(--gold); }
 
 .detail { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); }
-.form, .confirm, .qrbox { grid-template-columns: minmax(0, 1fr); }
+.form, .confirm, .hint-price { color: var(--gold); font-size: .82rem; }
+.qrbox { grid-template-columns: minmax(0, 1fr); }
 .gallery { background: var(--surface); min-width: 0; }
 .gallery .main { aspect-ratio: 1; width: 100%; object-fit: cover; }
 .gallery .noimg { position: relative; aspect-ratio: 1; }

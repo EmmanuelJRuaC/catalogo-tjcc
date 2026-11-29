@@ -9,9 +9,10 @@ const MAX_FOTOS = 6;
 const ROLES = ['registrador', 'principal'];
 const FACTOR_PRINCIPAL = 1.4; // el usuario principal ve los precios multiplicados por este valor
 const r6 = (n) => Math.round(n * 1e6) / 1e6;
-// El precio guardado es el base. El principal lo ve x1.4 y, al guardar, se convierte de vuelta.
-const viewProduct = (p, role) => (role === 'principal' ? { ...p, precio: r6(p.precio * FACTOR_PRINCIPAL) } : p);
-const toBasePrice = (n, role) => (role === 'principal' ? n / FACTOR_PRINCIPAL : n);
+// Lo que escribe cualquier usuario se guarda tal cual (precio base). El registrador lo ve igual;
+// el principal lo ve multiplicado (precio) y recibe además el base (precioBase) para editarlo.
+const factorFor = (role) => (role === 'principal' ? FACTOR_PRINCIPAL : 1);
+const viewProduct = (p, role) => (role === 'principal' ? { ...p, precio: r6(p.precio * FACTOR_PRINCIPAL), precioBase: p.precio } : p);
 const enc = new TextEncoder();
 const KEY_RE = /^[a-f0-9-]{36}\.(jpg|webp|png)$/;
 
@@ -112,7 +113,7 @@ export async function onRequest({ request, env, params }) {
       }
       const exp = Date.now() + SESSION_MS;
       const token = `${exp}.${role}.${await hmac(env.SESSION_SECRET, `s:${exp}:${role}`)}`;
-      return json({ exp, role }, 200, { 'set-cookie': `sess=${token}; Max-Age=${SESSION_MS / 1000}; ${cookieBase}` });
+      return json({ exp, role, factor: factorFor(role) }, 200, { 'set-cookie': `sess=${token}; Max-Age=${SESSION_MS / 1000}; ${cookieBase}` });
     }
     if (a === 'logout' && method === 'POST') {
       return json({ ok: true }, 200, { 'set-cookie': `sess=; Max-Age=0; ${cookieBase}` });
@@ -123,7 +124,7 @@ export async function onRequest({ request, env, params }) {
     if (!session) return json({ error: 'Sesión no válida o expirada' }, 401);
     const { role } = session;
 
-    if (a === 'session' && method === 'GET') return json({ exp: session.exp, role });
+    if (a === 'session' && method === 'GET') return json({ exp: session.exp, role, factor: factorFor(role) });
 
     // ---------- Imágenes ----------
     if (a === 'upload' && method === 'POST') {
@@ -152,7 +153,6 @@ export async function onRequest({ request, env, params }) {
       if (!b && method === 'POST') {
         const data = clean(await request.json());
         if (!data.nombre) return json({ error: 'El nombre es obligatorio' }, 400);
-        data.precio = toBasePrice(data.precio, role);
         const list = await loadAll(env);
         const item = { id: crypto.randomUUID(), ...data, vendido: false, vendidoEn: null, creado: Date.now() };
         list.unshift(item);
@@ -168,7 +168,6 @@ export async function onRequest({ request, env, params }) {
         if (!c && method === 'PUT') {
           const data = clean(await request.json());
           if (!data.nombre) return json({ error: 'El nombre es obligatorio' }, 400);
-          data.precio = toBasePrice(data.precio, role);
           const removed = list[i].imagenes.filter((k) => !data.imagenes.includes(k));
           list[i] = { ...list[i], ...data };
           await saveAll(env, list);
