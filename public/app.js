@@ -12,7 +12,7 @@ const CONFIG = {
 const SESSION_MS = 10 * 60 * 1000;
 
 const $ = (s, r = document) => r.querySelector(s);
-const state = { products: [], q: '', cat: 'Todas', estado: 'todas', orden: 'recientes', exp: 0, tick: null, editing: null, items: [], loaded: false, qrPiece: null };
+const state = { products: [], q: '', cat: 'Todas', estado: 'todas', orden: 'recientes', exp: 0, tick: null, editing: null, items: [], loaded: false, qrPiece: null, role: '' };
 
 const money = (n) => new Intl.NumberFormat(CONFIG.locale, { style: 'currency', currency: CONFIG.moneda, maximumFractionDigits: 0 }).format(n || 0);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -44,8 +44,10 @@ function toast(msg, bad) {
 }
 
 /* ====== Sesión (10 min, sobrevive a recargas gracias a la cookie) ====== */
-function startSession(exp) {
+function startSession(exp, role) {
   state.exp = exp;
+  state.role = role;
+  $('#role').textContent = role === 'principal' ? 'Principal' : 'Registrador';
   $('#login').hidden = true;
   $('#app').hidden = false;
   clearInterval(state.tick);
@@ -79,8 +81,8 @@ async function boot() {
   document.querySelectorAll('[data-brand]').forEach((n) => (n.textContent = CONFIG.marca));
   document.title = `${CONFIG.marca} · Catálogo`;
   try {
-    const { exp } = await api('session');
-    startSession(exp);
+    const { exp, role } = await api('session');
+    startSession(exp, role);
   } catch { /* sin sesión: se queda el login */ }
 }
 
@@ -89,9 +91,9 @@ $('#loginForm').addEventListener('submit', async (e) => {
   const btn = $('#loginBtn'), err = $('#loginErr');
   btn.disabled = true; btn.textContent = 'Verificando…'; err.hidden = true;
   try {
-    const { exp } = await api('login', { method: 'POST', body: { password: $('#pw').value } });
+    const { exp, role } = await api('login', { method: 'POST', body: { password: $('#pw').value } });
     $('#pw').value = '';
-    startSession(exp);
+    startSession(exp, role);
   } catch (ex) {
     err.textContent = ex.message; err.hidden = false;
     const card = $('#loginForm'); card.classList.remove('shake'); void card.offsetWidth; card.classList.add('shake');
@@ -126,7 +128,7 @@ function visible() {
     if (state.cat !== 'Todas' && p.categoria !== state.cat) return false;
     if (state.estado === 'disponible' && p.vendido) return false;
     if (state.estado === 'vendida' && !p.vendido) return false;
-    return !q || [p.nombre, p.codigo, p.material, p.piedra, p.categoria].join(' ').toLowerCase().includes(q);
+    return !q || [p.nombre, p.codigo, p.material, p.piedra, p.categoria, p.tenedor].join(' ').toLowerCase().includes(q);
   });
   const sorts = {
     recientes: (a, b) => b.creado - a.creado,
@@ -185,7 +187,7 @@ $('#grid').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key =
 function showDetail(id, idx = 0) {
   const p = state.products.find((x) => x.id === id);
   if (!p) return;
-  const specs = [['Código', p.codigo], ['Categoría', p.categoria], ['Material', p.material], ['Piedra', p.piedra], ['Peso', p.peso], ['Medidas', p.medidas]]
+  const specs = [['Código', p.codigo], ['Categoría', p.categoria], ['Material', p.material], ['Piedra', p.piedra], ['Peso', p.peso], ['Medidas', p.medidas], ['Lo tiene', p.tenedor]]
     .filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${esc(v)}</dd>`).join('');
   const main = p.imagenes[idx] ? `<img class="main" src="${img(p.imagenes[idx])}" alt="${esc(p.nombre)}">` : `<div class="noimg">${GEM}</div>`;
   const thumbs = p.imagenes.length > 1
@@ -258,7 +260,7 @@ function openForm(p = null) {
   const f = $('#form');
   f.reset();
   $('#formTitle').textContent = p ? 'Editar pieza' : 'Nueva pieza';
-  ['nombre', 'categoria', 'codigo', 'precio', 'peso', 'material', 'piedra', 'medidas', 'descripcion'].forEach((n) => { f.elements[n].value = p?.[n] ?? ''; });
+  ['nombre', 'categoria', 'codigo', 'precio', 'peso', 'material', 'piedra', 'medidas', 'tenedor', 'descripcion'].forEach((n) => { f.elements[n].value = p?.[n] ?? ''; });
   $('#formErr').hidden = true;
   renderThumbs();
   $('#formDlg').showModal();
@@ -320,7 +322,7 @@ $('#form').addEventListener('submit', async (e) => {
       keys.push(key);
     }
     btn.textContent = 'Guardando…';
-    const data = Object.fromEntries(['nombre', 'categoria', 'codigo', 'precio', 'peso', 'material', 'piedra', 'medidas', 'descripcion'].map((k) => [k, f.elements[k].value]));
+    const data = Object.fromEntries(['nombre', 'categoria', 'codigo', 'precio', 'peso', 'material', 'piedra', 'medidas', 'tenedor', 'descripcion'].map((k) => [k, f.elements[k].value]));
     data.imagenes = keys;
     if (state.editing) {
       const { product } = await api(`products/${state.editing.id}`, { method: 'PUT', body: data });

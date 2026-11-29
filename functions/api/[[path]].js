@@ -1,10 +1,17 @@
 // Backend único para Cloudflare Pages Functions.
 // Bindings necesarios: CATALOGO (KV), IMAGENES (R2)
-// Variables secretas: ADMIN_PASSWORD, SESSION_SECRET
+// Variables secretas: PASS_REGISTRADOR, PASS_PRINCIPAL, SESSION_SECRET
+// (ADMIN_PASSWORD se acepta como clave del registrador si no existe PASS_REGISTRADOR)
 
 const SESSION_MS = 10 * 60 * 1000; // 10 minutos exactos desde el login
 const MAX_IMG_BYTES = 6 * 1024 * 1024;
 const MAX_FOTOS = 6;
+const ROLES = ['registrador', 'principal'];
+const FACTOR_PRINCIPAL = 1.4; // el usuario principal ve los precios multiplicados por este valor
+const r6 = (n) => Math.round(n * 1e6) / 1e6;
+// El precio guardado es el base. El principal lo ve x1.4 y, al guardar, se convierte de vuelta.
+const viewProduct = (p, role) => (role === 'principal' ? { ...p, precio: r6(p.precio * FACTOR_PRINCIPAL) } : p);
+const toBasePrice = (n, role) => (role === 'principal' ? n / FACTOR_PRINCIPAL : n);
 const enc = new TextEncoder();
 const KEY_RE = /^[a-f0-9-]{36}\.(jpg|webp|png)$/;
 
@@ -27,9 +34,13 @@ function safeEqual(a, b) {
   return r === 0;
 }
 
-async function passwordOk(env, given) {
+const passwordFor = (env, role) => (role === 'principal' ? env.PASS_PRINCIPAL : env.PASS_REGISTRADOR || env.ADMIN_PASSWORD);
+
+async function passwordOk(env, role, given) {
+  const expected = passwordFor(env, role);
+  if (!expected) return false;
   const a = await hmac(env.SESSION_SECRET, 'pw:' + given);
-  const b = await hmac(env.SESSION_SECRET, 'pw:' + env.ADMIN_PASSWORD);
+  const b = await hmac(env.SESSION_SECRET, 'pw:' + expected);
   return safeEqual(a, b);
 }
 
@@ -38,15 +49,15 @@ function getCookie(req, name) {
   return m ? m[1] : null;
 }
 
-// Devuelve el timestamp de expiración si la sesión es válida, o 0
-async function sessionExp(req, env) {
+// Devuelve { exp, role } si la sesión es válida, o null
+async function getSession(req, env) {
   const token = getCookie(req, 'sess');
-  if (!token) return 0;
-  const [exp, sig] = token.split('.');
+  if (!token) return null;
+  const [exp, role, sig] = token.split('.');
   const e = Number(exp);
-  if (!e || e < Date.now()) return 0;
-  const ok = safeEqual(sig || '', await hmac(env.SESSION_SECRET, 's:' + exp));
-  return ok ? e : 0;
+  if (!e || e < Date.now() || !ROLES.includes(role)) return null;
+  const ok = safeEqual(sig || '', await hmac(env.SESSION_SECRET, `s:${exp}:${role}`));
+  return ok ? { exp: e, role } : null;
 }
 
 const text = (v, n) => String(v ?? '').trim().slice(0, n);
@@ -61,6 +72,7 @@ function clean(p) {
     piedra: text(p.piedra, 100),
     peso: text(p.peso, 40),
     medidas: text(p.medidas, 60),
+    tenedor: text(p.tenedor, 200), // quién tiene la pieza (opcional, texto libre)
     descripcion: text(p.descripcion, 1500),
     imagenes: Array.isArray(p.imagenes) ? p.imagenes.filter((k) => KEY_RE.test(k)).slice(0, MAX_FOTOS) : [],
   };
@@ -74,8 +86,11 @@ const dropImages = async (env, keys) => {
 };
 
 export async function onRequest({ request, env, params }) {
-  if (!env.ADMIN_PASSWORD || !env.SESSION_SECRET || !env.CATALOGO || !env.IMAGENES) {
+  if (!env.SESSION_SECRET || !env.CATALOGO || !env.IMAGENES || !env.PASS_PRINCIPAL || !(env.PASS_REGISTRADOR || env.ADMIN_PASSWORD)) {
     return json({ error: 'El servidor no está configurado (revisa variables y bindings).' }, 500);
+  }
+  if (passwordFor(env, 'principal') === passwordFor(env, 'registrador')) {
+    return json({ error: 'Las claves del registrador y del principal deben ser distintas.' }, 500);
   }
 
   const [a, b, c] = [].concat(params.path || []);
@@ -87,23 +102,28 @@ export async function onRequest({ request, env, params }) {
     // ---------- Login / Logout (sin sesión previa) ----------
     if (a === 'login' && method === 'POST') {
       const body = await request.json().catch(() => ({}));
-      if (!(await passwordOk(env, String(body.password ?? '')))) {
+      // El tipo de usuario se deduce de la contraseña: se comprueban ambas sin cortar antes
+      const given = String(body.password ?? '');
+      const checks = await Promise.all(ROLES.map((r) => passwordOk(env, r, given)));
+      const role = ROLES.find((_, i) => checks[i]);
+      if (!role) {
         await new Promise((r) => setTimeout(r, 700)); // frena fuerza bruta
         return json({ error: 'Contraseña incorrecta' }, 401);
       }
       const exp = Date.now() + SESSION_MS;
-      const token = `${exp}.${await hmac(env.SESSION_SECRET, 's:' + exp)}`;
-      return json({ exp }, 200, { 'set-cookie': `sess=${token}; Max-Age=${SESSION_MS / 1000}; ${cookieBase}` });
+      const token = `${exp}.${role}.${await hmac(env.SESSION_SECRET, `s:${exp}:${role}`)}`;
+      return json({ exp, role }, 200, { 'set-cookie': `sess=${token}; Max-Age=${SESSION_MS / 1000}; ${cookieBase}` });
     }
     if (a === 'logout' && method === 'POST') {
       return json({ ok: true }, 200, { 'set-cookie': `sess=; Max-Age=0; ${cookieBase}` });
     }
 
     // ---------- Todo lo demás exige sesión vigente ----------
-    const exp = await sessionExp(request, env);
-    if (!exp) return json({ error: 'Sesión no válida o expirada' }, 401);
+    const session = await getSession(request, env);
+    if (!session) return json({ error: 'Sesión no válida o expirada' }, 401);
+    const { role } = session;
 
-    if (a === 'session' && method === 'GET') return json({ exp });
+    if (a === 'session' && method === 'GET') return json({ exp: session.exp, role });
 
     // ---------- Imágenes ----------
     if (a === 'upload' && method === 'POST') {
@@ -127,16 +147,17 @@ export async function onRequest({ request, env, params }) {
 
     // ---------- CRUD de productos ----------
     if (a === 'products') {
-      if (!b && method === 'GET') return json({ products: await loadAll(env) });
+      if (!b && method === 'GET') return json({ products: (await loadAll(env)).map((p) => viewProduct(p, role)) });
 
       if (!b && method === 'POST') {
         const data = clean(await request.json());
         if (!data.nombre) return json({ error: 'El nombre es obligatorio' }, 400);
+        data.precio = toBasePrice(data.precio, role);
         const list = await loadAll(env);
         const item = { id: crypto.randomUUID(), ...data, vendido: false, vendidoEn: null, creado: Date.now() };
         list.unshift(item);
         await saveAll(env, list);
-        return json({ product: item }, 201);
+        return json({ product: viewProduct(item, role) }, 201);
       }
 
       if (b) {
@@ -147,11 +168,12 @@ export async function onRequest({ request, env, params }) {
         if (!c && method === 'PUT') {
           const data = clean(await request.json());
           if (!data.nombre) return json({ error: 'El nombre es obligatorio' }, 400);
+          data.precio = toBasePrice(data.precio, role);
           const removed = list[i].imagenes.filter((k) => !data.imagenes.includes(k));
           list[i] = { ...list[i], ...data };
           await saveAll(env, list);
           await dropImages(env, removed);
-          return json({ product: list[i] });
+          return json({ product: viewProduct(list[i], role) });
         }
 
         if (c === 'sold' && method === 'POST') {
@@ -159,7 +181,7 @@ export async function onRequest({ request, env, params }) {
           list[i].vendido = !!vendido;
           list[i].vendidoEn = vendido ? Date.now() : null;
           await saveAll(env, list);
-          return json({ product: list[i] });
+          return json({ product: viewProduct(list[i], role) });
         }
 
         if (!c && method === 'DELETE') {
