@@ -290,3 +290,8 @@ dialog::backdrop { background: rgba(8,5,12,.76); backdrop-filter: blur(5px); -we
   *, *::before, *::after { animation-duration: .01ms !important; transition-duration: .01ms !important; }
   .gem path { stroke-dashoffset: 0; }
 }
+
+/* ---------- Imágenes completas, sin recortar ni zoom ---------- */
+.media { aspect-ratio: 1 / 1; }
+.media img, .gallery .main, .gthumbs img, .thumbs img { object-fit: contain; background: var(--surface-2); }
+@media (hover: hover) { .card:hover .media img:not(.alt) { transform: none; } }
